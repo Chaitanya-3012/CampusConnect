@@ -24,7 +24,7 @@ The backend is the existing Render web service. Its URL is HTTPS, and its Flask 
 
 ## Live API smoke check
 
-Run `npm run check:api -- https://campusconnect-chlo.onrender.com` to check the live HTTPS health endpoint, all three read-only API routes, and a PATCH CORS preflight. This check does not create or modify production records.
+Run `npm run check:api -- https://campusconnect-chlo.onrender.com` to check the live HTTPS health endpoint, all three read-only API routes, atomic registration RPC availability using IDs that cannot exist, and a PATCH CORS preflight. The RPC probe is rejected before any write, so the check does not modify production records.
 
 For a separately deployed Render service, use `backend/` as its root directory, build command `pip install -r requirements.txt`, and start command `gunicorn app:app`.
 

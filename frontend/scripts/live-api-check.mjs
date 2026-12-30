@@ -18,6 +18,19 @@ for (const route of ["/api/users", "/api/events", "/api/registrations"]) {
   check(`GET ${route}`, response.ok && Array.isArray(data), `HTTP ${response.status}${Array.isArray(data) ? `, ${data.length} rows` : ""}`);
 }
 
+// Both IDs are guaranteed not to exist. The atomic RPC must reject the request
+// before inserting anything; this safely verifies that the deployed RPC exists.
+const rpcProbe = await fetch(`${baseUrl}/api/registrations`, {
+  method: "POST",
+  headers: { Accept: "application/json", "Content-Type": "application/json" },
+  body: JSON.stringify({
+    user_id: "00000000-0000-0000-0000-000000000000",
+    event_id: "00000000-0000-0000-0000-000000000000",
+  }),
+});
+const rpcResult = await rpcProbe.json().catch(() => ({}));
+check("atomic registration RPC readiness", rpcProbe.status === 404 && /event not found/i.test(rpcResult.error || ""), `HTTP ${rpcProbe.status}${rpcResult.error ? `, ${rpcResult.error}` : ""}`);
+
 const preflight = await fetch(`${baseUrl}/api/events`, {
   method: "OPTIONS",
   headers: {
