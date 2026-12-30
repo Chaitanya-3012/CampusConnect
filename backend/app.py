@@ -82,6 +82,8 @@ def register_table_routes(table):
     collection_path = f"/api/{table}"
 
     def list_records():
+        if request.method == "OPTIONS":
+            return "", 204
         try:
             response = supabase.table(table).select("*").execute()
             return jsonify(response.data)
@@ -93,12 +95,27 @@ def register_table_routes(table):
         if message:
             return jsonify({"error": message}), 400
         try:
-            response = supabase.table(table).insert(payload).execute()
+            if table == "registrations":
+                result = supabase.rpc(
+                    "register_for_event",
+                    {"p_user_id": payload["user_id"], "p_event_id": payload["event_id"]},
+                ).execute()
+                outcome = result.data
+                if isinstance(outcome, list):
+                    outcome = outcome[0] if outcome else {}
+                if not outcome or not outcome.get("ok"):
+                    code = (outcome or {}).get("code", "registration_failed")
+                    statuses = {"duplicate": 409, "full": 409, "closed": 409, "not_found": 404}
+                    return jsonify({"error": (outcome or {}).get("message", "Registration failed."), "code": code}), statuses.get(code, 400)
+                return jsonify(outcome.get("registration")), 201
+            response = supabase.table(table).insert(payload).select("*").execute()
             return jsonify(response.data), 201
         except APIError as error:
             return api_error(error, 400)
 
     def get_record(record_id):
+        if request.method == "OPTIONS":
+            return "", 204
         try:
             response = (
                 supabase.table(table).select("*").eq("id", record_id).execute()
@@ -117,7 +134,23 @@ def register_table_routes(table):
             return jsonify({"error": message}), 400
         if not payload:
             return jsonify({"error": "Provide at least one field to update."}), 400
+        if table == "registrations":
+            return jsonify({"error": "Registrations cannot be edited. Deregister and register again instead."}), 405
         try:
+            if table == "events":
+                result = supabase.rpc(
+                    "update_event_safely",
+                    {"p_event_id": record_id, "p_title": payload.get("title"),
+                     "p_capacity": payload.get("capacity"), "p_status": payload.get("status")},
+                ).execute()
+                outcome = result.data
+                if isinstance(outcome, list):
+                    outcome = outcome[0] if outcome else {}
+                if not outcome or not outcome.get("ok"):
+                    code = (outcome or {}).get("code", "update_failed")
+                    statuses = {"capacity_below_applicants": 409, "not_found": 404}
+                    return jsonify({"error": (outcome or {}).get("message", "Event update failed."), "code": code}), statuses.get(code, 400)
+                return jsonify(outcome.get("event"))
             response = (
                 supabase.table(table)
                 .update(payload)
@@ -132,6 +165,29 @@ def register_table_routes(table):
 
     def delete_record(record_id):
         try:
+            if table == "registrations":
+                existing = supabase.table("registrations").select("user_id,event_id").eq("id", record_id).limit(1).execute()
+                if not existing.data:
+                    return jsonify({"error": "Registration not found."}), 404
+                item = existing.data[0]
+                result = supabase.rpc(
+                    "deregister_from_event",
+                    {"p_user_id": item["user_id"], "p_event_id": item["event_id"]},
+                ).execute()
+                outcome = result.data
+                if isinstance(outcome, list):
+                    outcome = outcome[0] if outcome else {}
+                if not outcome or not outcome.get("ok"):
+                    return jsonify({"error": (outcome or {}).get("message", "Deregistration failed.")}), 400
+                return jsonify({"deleted": {"id": record_id, **item}})
+            if table == "events":
+                result = supabase.rpc("delete_event_safely", {"p_event_id": record_id}).execute()
+                outcome = result.data
+                if isinstance(outcome, list):
+                    outcome = outcome[0] if outcome else {}
+                if not outcome or not outcome.get("ok"):
+                    return jsonify({"error": (outcome or {}).get("message", "Event deletion failed.")}), 404
+                return jsonify({"deleted": outcome.get("event")})
             response = (
                 supabase.table(table)
                 .delete()
