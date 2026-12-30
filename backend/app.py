@@ -10,10 +10,17 @@ load_dotenv()
 app = Flask(__name__)
 
 supabase_url = os.environ.get("SUPABASE_URL")
-supabase_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+# Writes (event create/edit/delete, registrations) must bypass row-level
+# security, so prefer a server-only secret/service-role key. The publishable
+# key is kept as a read-only fallback for local setups that only read data.
+supabase_key = (
+    os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    or os.environ.get("SUPABASE_SECRET_KEY")
+    or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+)
 if not supabase_url or not supabase_key:
     raise RuntimeError(
-        "Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in the environment or .env file."
+        "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) in the environment or .env file."
     )
 
 supabase: Client = create_client(supabase_url, supabase_key)
@@ -138,9 +145,17 @@ def register_table_routes(table):
             return jsonify({"error": "Registrations cannot be edited. Deregister and register again instead."}), 405
         try:
             if table == "events":
+                organizer_id = payload.pop("organizer_id", None)
+                if not organizer_id:
+                    return jsonify(
+                        {"error": "organizer_id is required to update an event."}
+                    ), 400
+                if not payload:
+                    return jsonify({"error": "Provide at least one field to update."}), 400
                 result = supabase.rpc(
                     "update_event_safely",
-                    {"p_event_id": record_id, "p_title": payload.get("title"),
+                    {"p_event_id": record_id, "p_organizer_id": organizer_id,
+                     "p_title": payload.get("title"),
                      "p_capacity": payload.get("capacity"), "p_status": payload.get("status")},
                 ).execute()
                 outcome = result.data
@@ -148,7 +163,11 @@ def register_table_routes(table):
                     outcome = outcome[0] if outcome else {}
                 if not outcome or not outcome.get("ok"):
                     code = (outcome or {}).get("code", "update_failed")
-                    statuses = {"capacity_below_applicants": 409, "not_found": 404}
+                    statuses = {
+                        "capacity_below_applicants": 409,
+                        "not_found": 404,
+                        "forbidden": 403,
+                    }
                     return jsonify({"error": (outcome or {}).get("message", "Event update failed."), "code": code}), statuses.get(code, 400)
                 return jsonify(outcome.get("event"))
             response = (
@@ -181,12 +200,35 @@ def register_table_routes(table):
                     return jsonify({"error": (outcome or {}).get("message", "Deregistration failed.")}), 400
                 return jsonify({"deleted": {"id": record_id, **item}})
             if table == "events":
-                result = supabase.rpc("delete_event_safely", {"p_event_id": record_id}).execute()
+                body = request.get_json(silent=True)
+                organizer_id = request.args.get("organizer_id") or (
+                    body.get("organizer_id") if isinstance(body, dict) else None
+                )
+                if not organizer_id:
+                    return jsonify(
+                        {"error": "organizer_id is required to delete an event."}
+                    ), 400
+                result = supabase.rpc(
+                    "delete_event_safely",
+                    {"p_event_id": record_id, "p_organizer_id": organizer_id},
+                ).execute()
                 outcome = result.data
                 if isinstance(outcome, list):
                     outcome = outcome[0] if outcome else {}
                 if not outcome or not outcome.get("ok"):
-                    return jsonify({"error": (outcome or {}).get("message", "Event deletion failed.")}), 404
+                    code = (outcome or {}).get("code", "delete_failed")
+                    statuses = {"not_found": 404, "forbidden": 403}
+                    return (
+                        jsonify(
+                            {
+                                "error": (outcome or {}).get(
+                                    "message", "Event deletion failed."
+                                ),
+                                "code": code,
+                            }
+                        ),
+                        statuses.get(code, 400),
+                    )
                 return jsonify({"deleted": outcome.get("event")})
             response = (
                 supabase.table(table)

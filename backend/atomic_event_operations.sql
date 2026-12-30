@@ -1,5 +1,9 @@
 -- Run once in the Supabase SQL Editor. These functions use the existing tables
 -- and columns only. The event row lock serializes registration and capacity edits.
+-- Update/delete require the acting organizer's user id and reject anyone other
+-- than the event's organizer_id. The Flask backend should connect with a
+-- server-side secret/service-role key so these invoker-security functions can
+-- write past row-level security.
 create or replace function public.register_for_event(p_user_id uuid, p_event_id uuid)
 returns jsonb
 language plpgsql
@@ -17,7 +21,7 @@ begin
     return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'Event not found.');
   end if;
   select * into u from public.users where id = p_user_id;
-  if not found or lower(coalesce(u.role, '')) <> 'student' then
+  if not found or lower(coalesce(u.role, '')) not in ('student', 'attendee') then
     return jsonb_build_object('ok', false, 'code', 'invalid_user', 'message', 'Only student profiles can register.');
   end if;
   if lower(coalesce(e.status, '')) in ('closed', 'cancelled', 'canceled') then
@@ -57,8 +61,14 @@ begin
 end;
 $$;
 
+drop function if exists public.update_event_safely(uuid, text, integer, text);
+
 create or replace function public.update_event_safely(
-  p_event_id uuid, p_title text default null, p_capacity integer default null, p_status text default null
+  p_event_id uuid,
+  p_organizer_id uuid,
+  p_title text default null,
+  p_capacity integer default null,
+  p_status text default null
 )
 returns jsonb
 language plpgsql
@@ -72,6 +82,9 @@ begin
   select * into e from public.events where id = p_event_id for update;
   if not found then
     return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'Event not found.');
+  end if;
+  if p_organizer_id is null or e.organizer_id is distinct from p_organizer_id then
+    return jsonb_build_object('ok', false, 'code', 'forbidden', 'message', 'Only the organizer who created this event can edit it.');
   end if;
   if p_capacity is not null then
     if p_capacity < 0 then
@@ -91,7 +104,12 @@ begin
 end;
 $$;
 
-create or replace function public.delete_event_safely(p_event_id uuid)
+drop function if exists public.delete_event_safely(uuid);
+
+create or replace function public.delete_event_safely(
+  p_event_id uuid,
+  p_organizer_id uuid
+)
 returns jsonb
 language plpgsql
 security invoker
@@ -102,7 +120,10 @@ declare
 begin
   select * into e from public.events where id = p_event_id for update;
   if not found then
-    return jsonb_build_object('ok', false, 'message', 'Event not found.');
+    return jsonb_build_object('ok', false, 'code', 'not_found', 'message', 'Event not found.');
+  end if;
+  if p_organizer_id is null or e.organizer_id is distinct from p_organizer_id then
+    return jsonb_build_object('ok', false, 'code', 'forbidden', 'message', 'Only the organizer who created this event can delete it.');
   end if;
   delete from public.registrations where event_id = p_event_id;
   delete from public.events where id = p_event_id;
@@ -112,9 +133,9 @@ $$;
 
 revoke all on function public.register_for_event(uuid, uuid) from public;
 revoke all on function public.deregister_from_event(uuid, uuid) from public;
-revoke all on function public.update_event_safely(uuid, text, integer, text) from public;
-revoke all on function public.delete_event_safely(uuid) from public;
-grant execute on function public.register_for_event(uuid, uuid) to anon, authenticated;
-grant execute on function public.deregister_from_event(uuid, uuid) to anon, authenticated;
-grant execute on function public.update_event_safely(uuid, text, integer, text) to anon, authenticated;
-grant execute on function public.delete_event_safely(uuid) to anon, authenticated;
+revoke all on function public.update_event_safely(uuid, uuid, text, integer, text) from public;
+revoke all on function public.delete_event_safely(uuid, uuid) from public;
+grant execute on function public.register_for_event(uuid, uuid) to anon, authenticated, service_role;
+grant execute on function public.deregister_from_event(uuid, uuid) to anon, authenticated, service_role;
+grant execute on function public.update_event_safely(uuid, uuid, text, integer, text) to anon, authenticated, service_role;
+grant execute on function public.delete_event_safely(uuid, uuid) to anon, authenticated, service_role;

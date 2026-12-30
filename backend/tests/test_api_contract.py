@@ -69,9 +69,40 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.json["code"], "duplicate")
 
     def test_event_capacity_update_uses_atomic_rpc(self):
-        response = self.client.patch("/api/events/event-1", json={"capacity": 24})
+        response = self.client.patch(
+            "/api/events/event-1",
+            json={"capacity": 24, "organizer_id": "organizer-1"},
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.db.calls[0][0], "update_event_safely")
+        self.assertEqual(
+            self.db.calls[0][1],
+            {
+                "p_event_id": "event-1",
+                "p_organizer_id": "organizer-1",
+                "p_title": None,
+                "p_capacity": 24,
+                "p_status": None,
+            },
+        )
+
+    def test_event_update_requires_organizer_id(self):
+        response = self.client.patch("/api/events/event-1", json={"capacity": 24})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.db.calls, [])
+
+    def test_event_update_by_another_organizer_is_forbidden(self):
+        self.db.rpc_results["update_event_safely"] = {
+            "ok": False,
+            "code": "forbidden",
+            "message": "Only the organizer who created this event can edit it.",
+        }
+        response = self.client.patch(
+            "/api/events/event-1",
+            json={"capacity": 24, "organizer_id": "organizer-2"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json["code"], "forbidden")
 
     def test_registration_edit_is_rejected(self):
         response = self.client.patch("/api/registrations/registration-1", json={"event_id": "event-2"})
@@ -83,9 +114,32 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(self.db.calls[0][0], "deregister_from_event")
 
     def test_event_delete_uses_atomic_rpc(self):
-        response = self.client.delete("/api/events/event-1")
+        response = self.client.delete(
+            "/api/events/event-1?organizer_id=organizer-1"
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.db.calls[0][0], "delete_event_safely")
+        self.assertEqual(
+            self.db.calls[0][1],
+            {"p_event_id": "event-1", "p_organizer_id": "organizer-1"},
+        )
+
+    def test_event_delete_requires_organizer_id(self):
+        response = self.client.delete("/api/events/event-1")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.db.calls, [])
+
+    def test_event_delete_by_another_organizer_is_forbidden(self):
+        self.db.rpc_results["delete_event_safely"] = {
+            "ok": False,
+            "code": "forbidden",
+            "message": "Only the organizer who created this event can delete it.",
+        }
+        response = self.client.delete(
+            "/api/events/event-1?organizer_id=organizer-2"
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json["code"], "forbidden")
 
     def test_cors_preflight_allows_frontend_patch_requests(self):
         response = self.client.options(

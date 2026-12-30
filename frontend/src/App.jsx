@@ -26,7 +26,10 @@ const errText = (error) =>
   error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";
-const userRole = (user) => String(user?.role || "").toLowerCase();
+const userRole = (user) => {
+  const role = String(user?.role || "").toLowerCase();
+  return role === "attendee" ? "student" : role;
+};
 
 function App() {
   const [role, setRole] = useState(readRole);
@@ -201,6 +204,10 @@ function App() {
     }
   }
   async function saveEvent(form) {
+    if (!activeUser) {
+      setError("Select an organizer profile before saving events.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -220,7 +227,7 @@ function App() {
       if (editing)
         await api(`/api/events/${editing.id}`, {
           method: "PATCH",
-          body: payload,
+          body: { ...payload, organizer_id: activeUser },
         });
       else
         await api("/api/events", {
@@ -243,7 +250,7 @@ function App() {
     try {
       await api(`/api/events/${event.id}`, {
         method: "PATCH",
-        body: { status },
+        body: { status, organizer_id: activeUser },
       });
       await load(true);
       setNotice(
@@ -261,7 +268,10 @@ function App() {
     setSaving(true);
     setError("");
     try {
-      await api(`/api/events/${event.id}`, { method: "DELETE" });
+      await api(
+        `/api/events/${event.id}?organizer_id=${encodeURIComponent(activeUser)}`,
+        { method: "DELETE" },
+      );
       await load(true);
       setSelectedEvent(null);
       setNotice("Event deleted.");
